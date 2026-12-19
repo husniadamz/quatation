@@ -14,7 +14,7 @@ func New(customers *controllers.CustomerController, quotations *controllers.Quot
 	templates *controllers.QuotationTemplateController,
 	authService services.AuthService, companies *controllers.CompanyController) (*gin.Engine, error) {
 	router := gin.New()
-	router.Use(gin.Logger(), gin.Recovery())
+	router.Use(gin.Recovery())
 	if err := router.SetTrustedProxies(nil); err != nil {
 		return nil, err
 	}

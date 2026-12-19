@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"log"
 
 	"quotation/config"
@@ -10,9 +11,13 @@ import (
 	"quotation/repositories"
 	"quotation/routes"
 	"quotation/services"
+
+	"github.com/gin-gonic/gin"
 )
 
 func main() {
+	gin.SetMode(gin.ReleaseMode)
+
 	cfg, err := config.Load()
 	if err != nil {
 		log.Fatalf("load configuration: %v", err)
@@ -52,7 +57,7 @@ func main() {
 	if err != nil {
 		log.Fatalf("configure router: %v", err)
 	}
-	log.Printf("quotation API listening on %s", cfg.Address)
+	fmt.Println("Quotation system is running at http://localhost:8080")
 	if err := router.Run(cfg.Address); err != nil {
 		log.Fatalf("run server: %v", err)
 	}
