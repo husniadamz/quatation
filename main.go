@@ -46,7 +46,7 @@ func main() {
 	quotationService := services.NewQuotationService(quotationRepo, customerRepo, templateRepo)
 	authService := services.NewAuthService(authRepo)
 	customerController := controllers.NewCustomerController(customerService)
-	quotationController := controllers.NewQuotationController(quotationService)
+	quotationController := controllers.NewQuotationController(quotationService, templateService)
 	templateController := controllers.NewQuotationTemplateController(templateService, companyService)
 	authController := controllers.NewAuthController(authService)
 	companyController := controllers.NewCompanyController(companyService)

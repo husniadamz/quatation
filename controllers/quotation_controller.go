@@ -4,8 +4,8 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"math"
 	"net/http"
-	"os"
 	"regexp"
 	"strconv"
 	"strings"
@@ -20,10 +20,13 @@ import (
 
 var pdfColorPattern = regexp.MustCompile(`^#[0-9a-fA-F]{6}$`)
 
-type QuotationController struct{ service services.QuotationService }
+type QuotationController struct {
+	service   services.QuotationService
+	templates services.QuotationTemplateService
+}
 
-func NewQuotationController(service services.QuotationService) *QuotationController {
-	return &QuotationController{service: service}
+func NewQuotationController(service services.QuotationService, templates services.QuotationTemplateService) *QuotationController {
+	return &QuotationController{service: service, templates: templates}
 }
 
 type quotationItemRequest struct {
@@ -45,7 +48,7 @@ type statusRequest struct {
 	Status string `json:"status" binding:"required"`
 }
 
-func (r quotationRequest) input() services.QuotationInput {
+func (r quotationRequest) input(user *models.User) services.QuotationInput {
 	items := make([]services.QuotationItemInput, 0, len(r.Items))
 	for _, item := range r.Items {
 		items = append(items, services.QuotationItemInput{
@@ -53,18 +56,23 @@ func (r quotationRequest) input() services.QuotationInput {
 		})
 	}
 	return services.QuotationInput{
-		CustomerID: r.CustomerID, TemplateID: r.TemplateID, TaxRate: r.TaxRate, Notes: r.Notes,
+		CustomerID: r.CustomerID, TemplateID: r.TemplateID, Requester: user, TaxRate: r.TaxRate, Notes: r.Notes,
 		ValidUntil: r.ValidUntil, Items: items,
 	}
 }
 
 func (h *QuotationController) Create(c *gin.Context) {
+	user, ok := currentUser(c)
+	if !ok {
+		writeError(c, http.StatusUnauthorized, "authentication required")
+		return
+	}
 	var request quotationRequest
 	if err := c.ShouldBindJSON(&request); err != nil {
 		writeError(c, http.StatusBadRequest, "invalid quotation data")
 		return
 	}
-	quotation, err := h.service.Create(c.Request.Context(), request.input())
+	quotation, err := h.service.Create(c.Request.Context(), request.input(user))
 	if err != nil {
 		handleServiceError(c, err)
 		return
@@ -117,12 +125,17 @@ func (h *QuotationController) Update(c *gin.Context) {
 	if !ok {
 		return
 	}
+	user, ok := currentUser(c)
+	if !ok {
+		writeError(c, http.StatusUnauthorized, "authentication required")
+		return
+	}
 	var request quotationRequest
 	if err := c.ShouldBindJSON(&request); err != nil {
 		writeError(c, http.StatusBadRequest, "invalid quotation data")
 		return
 	}
-	quotation, err := h.service.Update(c.Request.Context(), id, request.input())
+	quotation, err := h.service.Update(c.Request.Context(), id, request.input(user))
 	if err != nil {
 		handleServiceError(c, err)
 		return
@@ -198,7 +211,24 @@ func (h *QuotationController) PDF(c *gin.Context) {
 			return
 		}
 	}
-	data, err := quotationPDF(quotation, snapshot)
+	var logoData []byte
+	if snapshot.LogoURL != "" {
+		filename, ok := strings.CutPrefix(snapshot.LogoURL, "/api/v1/template-logos/")
+		if !ok {
+			handleServiceError(c, fmt.Errorf("invalid quotation template logo URL"))
+			return
+		}
+		if h.templates == nil {
+			handleServiceError(c, fmt.Errorf("quotation template service is unavailable"))
+			return
+		}
+		logoData, _, err = h.templates.ReadLogoAsset(c.Request.Context(), filename)
+		if err != nil {
+			handleServiceError(c, fmt.Errorf("read quotation template logo: %w", err))
+			return
+		}
+	}
+	data, err := quotationPDF(quotation, snapshot, logoData)
 	if err != nil {
 		handleServiceError(c, err)
 		return
@@ -208,7 +238,10 @@ func (h *QuotationController) PDF(c *gin.Context) {
 	c.Data(http.StatusOK, "application/pdf", data)
 }
 
-func quotationPDF(quotation *models.Quotation, snapshot models.QuotationTemplateSnapshot) ([]byte, error) {
+func quotationPDF(quotation *models.Quotation, snapshot models.QuotationTemplateSnapshot, logoData []byte) ([]byte, error) {
+	if snapshot.LogoURL != "" && len(logoData) == 0 {
+		return nil, fmt.Errorf("read quotation template logo: empty image")
+	}
 	settings := snapshot.Settings
 	orientation := "P"
 	if settings.Layout == "landscape" {
@@ -233,90 +266,134 @@ func quotationPDF(quotation *models.Quotation, snapshot models.QuotationTemplate
 		pdf.CellFormat(0, 7, settings.FooterText, "", 0, "C", false, 0, "")
 	})
 	pdf.AddPage()
-	if snapshot.LogoPath != "" {
-		if _, err := os.Stat(snapshot.LogoPath); err != nil {
+	pageWidth, pageHeight := pdf.GetPageSize()
+	brandX := 15.0
+	logoHeight := 0.0
+	if len(logoData) > 0 {
+		imageType := "PNG"
+		if snapshot.LogoContentType == "image/jpeg" {
+			imageType = "JPG"
+		}
+		options := gofpdf.ImageOptions{ImageType: imageType, ReadDpi: true}
+		info := pdf.RegisterImageOptionsReader(snapshot.LogoURL, options, bytes.NewReader(logoData))
+		if err := pdf.Error(); err != nil {
 			return nil, fmt.Errorf("read quotation template logo: %w", err)
-		} else {
-			imageType := "PNG"
-			if snapshot.LogoContentType == "image/jpeg" {
-				imageType = "JPG"
-			}
-			pdf.ImageOptions(snapshot.LogoPath, 15, 15, 35, 0, false,
-				gofpdf.ImageOptions{ImageType: imageType, ReadDpi: true}, 0, "")
-			pdf.SetXY(55, 15)
+		}
+		if info == nil || info.Width() <= 0 || info.Height() <= 0 {
+			return nil, fmt.Errorf("read quotation template logo: invalid image dimensions")
+		}
+		width, height := info.Extent()
+		scale := math.Min(30/width, 20/height)
+		logoHeight = height * scale
+		pdf.ImageOptions(snapshot.LogoURL, 15, 16, width*scale, logoHeight, false, options, 0, "")
+		brandX = 50
+	}
+	pdf.SetTextColor(primary[0], primary[1], primary[2])
+	pdf.SetXY(brandX, 16)
+	if snapshot.CompanyName != "" {
+		pdf.SetFont(font, "B", 13)
+		pdf.MultiCell(pageWidth-brandX-15, 6, snapshot.CompanyName, "", "L", false)
+	}
+	pdf.SetTextColor(110, 125, 145)
+	pdf.SetFont(font, "", 9)
+	for _, line := range []string{settings.CompanyAddress, settings.CompanyEmail, settings.CompanyPhone} {
+		if strings.TrimSpace(line) != "" {
+			pdf.SetX(brandX)
+			pdf.MultiCell(pageWidth-brandX-15, 5, line, "", "L", false)
 		}
 	}
+	headerEnd := math.Max(pdf.GetY(), 16+logoHeight)
 	pdf.SetDrawColor(primary[0], primary[1], primary[2])
+	pdf.SetLineWidth(.6)
+	pdf.Line(15, headerEnd+5, pageWidth-15, headerEnd+5)
+	pdf.SetLineWidth(.2)
+	titleY := headerEnd + 11
+	pdf.SetXY(15, titleY)
 	pdf.SetTextColor(primary[0], primary[1], primary[2])
 	pdf.SetFont(font, "B", 18)
 	title := settings.HeaderTitle
 	if title == "" {
 		title = "Quotation"
 	}
-	pdf.Cell(0, 10, title)
-	pdf.Ln(12)
-	if snapshot.CompanyName != "" {
-		pdf.SetFont(font, "B", 11)
-		pdf.Cell(0, 7, snapshot.CompanyName)
-		pdf.Ln(6)
+	pdf.MultiCell(pageWidth-95, 8, strings.ToUpper(title), "", "L", false)
+	if settings.HeaderText != "" {
+		pdf.SetTextColor(110, 125, 145)
+		pdf.SetFont(font, "", 9)
+		pdf.MultiCell(pageWidth-95, 5, settings.HeaderText, "", "L", false)
 	}
+	titleEnd := pdf.GetY()
+	pdf.SetXY(pageWidth-80, titleY)
+	pdf.SetTextColor(110, 125, 145)
 	pdf.SetFont(font, "", 9)
-	for _, line := range []string{settings.CompanyAddress, settings.CompanyEmail, settings.CompanyPhone} {
-		if strings.TrimSpace(line) != "" {
-			pdf.Cell(0, 5, line)
-			pdf.Ln(5)
+	pdf.CellFormat(65, 5, quotation.Number, "", 1, "R", false, 0, "")
+	pdf.SetX(pageWidth - 80)
+	pdf.CellFormat(65, 5, "Issued "+quotation.CreatedAt.Format("02 Jan 2006"), "", 1, "R", false, 0, "")
+	if quotation.ValidUntil != nil {
+		pdf.SetX(pageWidth - 80)
+		pdf.CellFormat(65, 5, "Valid until "+quotation.ValidUntil.Format("02 Jan 2006"), "", 1, "R", false, 0, "")
+	}
+	pdf.SetY(math.Max(titleEnd, pdf.GetY()) + 8)
+	pdf.SetTextColor(110, 125, 145)
+	pdf.SetFont(font, "B", 8)
+	pdf.Cell(0, 5, "PREPARED FOR")
+	pdf.Ln(5)
+	pdf.SetTextColor(38, 45, 57)
+	pdf.SetFont(font, "B", 10)
+	pdf.MultiCell(0, 6, quotation.Customer.Name, "", "L", false)
+	pdf.SetTextColor(110, 125, 145)
+	pdf.SetFont(font, "", 9)
+	var contactParts []string
+	for _, part := range []string{quotation.Customer.Email, quotation.Customer.Phone} {
+		if strings.TrimSpace(part) != "" {
+			contactParts = append(contactParts, part)
 		}
 	}
-	if settings.HeaderText != "" {
-		pdf.Ln(2)
-		pdf.MultiCell(0, 5, settings.HeaderText, "", "L", false)
+	contact := strings.Join(contactParts, " | ")
+	for _, line := range []string{contact, quotation.Customer.Address} {
+		if strings.TrimSpace(line) != "" {
+			pdf.MultiCell(0, 5, line, "", "L", false)
+		}
 	}
-	pdf.Ln(3)
-	pdf.SetDrawColor(accent[0], accent[1], accent[2])
-	pdf.SetLineWidth(1)
-	pageWidth, _ := pdf.GetPageSize()
-	pdf.Line(15, pdf.GetY(), pageWidth-15, pdf.GetY())
-	pdf.SetLineWidth(.2)
 	pdf.Ln(6)
-	pdf.SetTextColor(38, 45, 57)
-	pdf.SetFont(font, "", 10)
-	pdf.Cell(0, 7, "Quotation: "+quotation.Number)
-	pdf.Ln(7)
-	pdf.Cell(0, 7, "Date: "+quotation.CreatedAt.Format("02 Jan 2006"))
-	pdf.Ln(7)
-	if quotation.ValidUntil != nil {
-		pdf.Cell(0, 7, "Valid until: "+quotation.ValidUntil.Format("02 Jan 2006"))
-		pdf.Ln(7)
-	}
-	pdf.Cell(0, 7, "Customer: "+quotation.Customer.Name)
-	pdf.Ln(11)
 
 	widths := [4]float64{80, 25, 35, 40}
 	if orientation == "L" {
-		widths = [4]float64{120, 35, 50, 55}
+		widths = [4]float64{127, 35, 50, 55}
 	}
-	pdf.SetFillColor(primary[0], primary[1], primary[2])
-	pdf.SetTextColor(255, 255, 255)
-	pdf.SetFont(font, "B", 9)
-	for i, heading := range []string{"Description", "Quantity", "Unit price", "Total"} {
-		align := "R"
-		if i == 0 {
-			align = "L"
+	drawTableHeader := func() {
+		pdf.SetFillColor(primary[0], primary[1], primary[2])
+		pdf.SetTextColor(255, 255, 255)
+		pdf.SetFont(font, "B", 9)
+		for i, heading := range []string{"Description", "Qty", "Unit price", "Total"} {
+			align := "R"
+			if i == 0 {
+				align = "L"
+			}
+			pdf.CellFormat(widths[i], 9, heading, "", 0, align, true, 0, "")
 		}
-		pdf.CellFormat(widths[i], 9, heading, "", 0, align, true, 0, "")
+		pdf.Ln(-1)
+		pdf.SetTextColor(38, 45, 57)
+		pdf.SetFont(font, "", 9)
 	}
-	pdf.Ln(-1)
-	pdf.SetTextColor(38, 45, 57)
-	pdf.SetFont(font, "", 9)
+	if pdf.GetY()+17 > pageHeight-22 {
+		pdf.AddPage()
+	}
+	drawTableHeader()
 	for _, item := range quotation.Items {
-		if pdf.GetY() > 265 {
+		lines := pdf.SplitLines([]byte(item.Description), widths[0]-2)
+		rowHeight := math.Max(8, float64(len(lines))*5)
+		if pdf.GetY()+rowHeight > pageHeight-22 {
 			pdf.AddPage()
+			drawTableHeader()
 		}
+		x, y := pdf.GetXY()
 		pdf.SetDrawColor(225, 230, 238)
-		pdf.CellFormat(widths[0], 8, item.Description, "B", 0, "L", false, 0, "")
-		pdf.CellFormat(widths[1], 8, fmt.Sprintf("%.2f", item.Quantity), "B", 0, "R", false, 0, "")
-		pdf.CellFormat(widths[2], 8, fmt.Sprintf("%.2f", item.UnitPrice), "B", 0, "R", false, 0, "")
-		pdf.CellFormat(widths[3], 8, fmt.Sprintf("%.2f", item.LineTotal), "B", 1, "R", false, 0, "")
+		pdf.MultiCell(widths[0], 5, item.Description, "", "L", false)
+		pdf.SetXY(x+widths[0], y)
+		pdf.CellFormat(widths[1], rowHeight, fmt.Sprintf("%.2f", item.Quantity), "B", 0, "R", false, 0, "")
+		pdf.CellFormat(widths[2], rowHeight, fmt.Sprintf("%.2f", item.UnitPrice), "B", 0, "R", false, 0, "")
+		pdf.CellFormat(widths[3], rowHeight, fmt.Sprintf("%.2f", item.LineTotal), "B", 1, "R", false, 0, "")
+		pdf.Line(x, y+rowHeight, x+widths[0], y+rowHeight)
 	}
 	pdf.Ln(4)
 	labelWidth := widths[0] + widths[1] + widths[2]
@@ -326,11 +403,12 @@ func quotationPDF(quotation *models.Quotation, snapshot models.QuotationTemplate
 	pdf.CellFormat(widths[3], 7, fmt.Sprintf("%.2f", quotation.Subtotal), "", 1, "R", false, 0, "")
 	pdf.CellFormat(labelWidth, 7, fmt.Sprintf("Tax (%.2f%%)", quotation.TaxRate), "", 0, "R", false, 0, "")
 	pdf.CellFormat(widths[3], 7, fmt.Sprintf("%.2f", quotation.TaxAmount), "", 1, "R", false, 0, "")
-	pdf.SetFillColor(primary[0], primary[1], primary[2])
-	pdf.SetTextColor(255, 255, 255)
+	pdf.SetDrawColor(accent[0], accent[1], accent[2])
+	pdf.Line(15+labelWidth-45, pdf.GetY(), pageWidth-15, pdf.GetY())
+	pdf.SetTextColor(primary[0], primary[1], primary[2])
 	pdf.SetFont(font, "B", 10)
-	pdf.CellFormat(labelWidth, 9, "Grand total", "", 0, "R", true, 0, "")
-	pdf.CellFormat(widths[3], 9, fmt.Sprintf("%.2f", quotation.GrandTotal), "", 1, "R", true, 0, "")
+	pdf.CellFormat(labelWidth, 9, "Grand total", "", 0, "R", false, 0, "")
+	pdf.CellFormat(widths[3], 9, fmt.Sprintf("%.2f", quotation.GrandTotal), "", 1, "R", false, 0, "")
 	pdf.SetTextColor(38, 45, 57)
 	pdf.SetFont(font, "", 9)
 	for _, section := range []struct{ title, body string }{
@@ -350,10 +428,10 @@ func quotationPDF(quotation *models.Quotation, snapshot models.QuotationTemplate
 	}
 	if settings.SignatureLabel != "" {
 		pdf.Ln(12)
-		pdf.Cell(85, 7, settings.SignatureLabel)
-		pdf.Ln(15)
 		pdf.SetDrawColor(120, 130, 145)
 		pdf.Line(15, pdf.GetY(), 85, pdf.GetY())
+		pdf.Ln(2)
+		pdf.Cell(85, 7, settings.SignatureLabel)
 	}
 
 	var buffer bytes.Buffer

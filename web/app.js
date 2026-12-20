@@ -79,7 +79,7 @@ const api = "/api/v1";
     }
 
     function canViewTemplates() {
-      return currentRole() === "admin" || currentRole() === "sales_executive";
+      return currentRole() === "admin" || currentRole() === "sales_executive" || currentRole() === "manager";
     }
 
     function showAuth(setup) {
@@ -141,8 +141,8 @@ const api = "/api/v1";
       document.querySelector("#add-template").hidden = !canManageTemplates();
       document.querySelector("#customers-nav").hidden = !canManageCustomers();
       document.querySelector("#customer-quick-card").hidden = !canManageCustomers();
-      document.querySelector("#dashboard-new-quotation").hidden = role === "manager";
-      document.querySelector("#add-quotation").hidden = role === "manager";
+      document.querySelector("#dashboard-new-quotation").hidden = false;
+      document.querySelector("#add-quotation").hidden = false;
       document.querySelector("#add-customer").hidden = !canManageCustomers();
       document.querySelector("#quotation-status-heading").textContent = role === "manager" ? "Approval" : "Status";
       document.querySelector("#today").textContent = new Intl.DateTimeFormat(undefined, { dateStyle: "medium" }).format(new Date());
@@ -267,20 +267,26 @@ const api = "/api/v1";
 
     async function loadTemplates() {
       const query = canManageTemplates() ? "" : "?active_only=true";
-      const result = await request(`/templates${query}`);
+      let result;
+      if (currentRole() !== "admin" && !state.user?.company_id) {
+        showNotice("Your account is not assigned to a company. Contact an administrator.", true);
+        result = { data: [] };
+      } else {
+        result = await request(`/templates${query}`);
+      }
       state.templates = result.data;
       const select = document.querySelector("#quote-template");
       const selected = select.value;
       select.replaceChildren(new Option("Choose a quotation template", ""));
-      for (const template of state.templates.filter((item) => item.is_active)) {
+      const availableTemplates = state.templates.filter((item) => item.is_active && item.company_id);
+      for (const template of availableTemplates) {
         const label = `${template.company_name} — ${template.name}${template.is_default ? " (Default)" : ""}`;
         select.add(new Option(label, template.id));
       }
-      if (state.templates.some((template) => String(template.id) === selected && template.is_active)) {
+      if (availableTemplates.some((template) => String(template.id) === selected)) {
         select.value = selected;
       } else {
-        const defaultTemplate = state.templates.find((template) => template.is_active && template.is_default) ||
-          state.templates.find((template) => template.is_active);
+        const defaultTemplate = availableTemplates.find((template) => template.is_default) || availableTemplates[0];
         if (defaultTemplate) select.value = defaultTemplate.id;
       }
       if (canViewTemplates()) renderTemplates();
@@ -448,16 +454,32 @@ const api = "/api/v1";
       };
     }
 
+    function renderQuotationPaper(preview, { companyName, settings, logoURL, number, issued, validUntil, customer, items, subtotal, taxLabel, taxAmount, grandTotal, notes, sample = false }) {
+      preview.className = `template-paper ${settings.layout === "landscape" ? "landscape" : "portrait"}`;
+      preview.style.setProperty("--paper-primary", settings.primary_color || "#264a73");
+      preview.style.setProperty("--paper-accent", settings.accent_color || "#d6a94b");
+      preview.style.setProperty("--paper-font", settings.font_family || "Arial");
+      const companyAddress = settings.company_address || (sample ? "Company address" : "");
+      const companyContact = [settings.company_email || (sample ? "email@company.com" : ""), settings.company_phone].filter(Boolean).join(" · ");
+      const customerContact = [customer.email, customer.phone].filter(Boolean).join(" · ");
+      const rows = items.map((item) => `<div><span>${esc(item.description)}</span><span>${esc(item.quantity)}</span><span>${esc(item.unitPrice)}</span><span>${esc(item.total)}</span></div>`).join("");
+      const section = (title, text) => text ? `<div class="paper-section"><b>${esc(title)}</b><span>${esc(text)}</span></div>` : "";
+      preview.innerHTML = `<div class="paper-header">${logoURL ? `<img class="paper-logo" src="${esc(logoURL)}" alt="Company logo">` : sample ? '<span class="paper-logo-placeholder">LOGO</span>' : ""}<div class="paper-brand"><h3>${esc(companyName || (sample ? "Your company" : ""))}</h3>${companyAddress ? `<span>${esc(companyAddress)}</span>` : ""}${companyContact ? `<span>${esc(companyContact)}</span>` : ""}</div></div><div class="paper-title"><div><h2>${esc(settings.header_title || "Quotation")}</h2>${settings.header_text || sample ? `<p>${esc(settings.header_text || "Prepared for your consideration")}</p>` : ""}</div><span>${esc(number)}<br>${esc(issued)}${validUntil ? `<br>Valid until ${esc(validUntil)}` : ""}</span></div><div class="paper-customer"><small>PREPARED FOR</small><strong>${esc(customer.name || "")}</strong>${customerContact ? `<span>${esc(customerContact)}</span>` : ""}${customer.address ? `<span>${esc(customer.address)}</span>` : ""}</div><div class="paper-table"><div class="paper-table-head"><span>Description</span><span>Qty</span><span>Unit price</span><span>Total</span></div>${rows}</div><div class="paper-totals"><span>Subtotal</span><strong>${esc(subtotal)}</strong><span>${esc(taxLabel)}</span><strong>${esc(taxAmount)}</strong><b>Grand total</b><b>${esc(grandTotal)}</b></div>${section("Notes", notes)}${section("Payment details", settings.payment_details)}${section("Terms and conditions", settings.terms)}${settings.signature_label ? `<div class="paper-signature">${esc(settings.signature_label)}</div>` : ""}${settings.footer_text || sample ? `<div class="paper-footer">${esc(settings.footer_text || "Thank you for your business.")}</div>` : ""}`;
+    }
+
     function updateTemplatePreview(logoURL = state.templateLogoURL || "") {
       const values = templateFormValues();
       const settings = values.settings;
-      const preview = document.querySelector("#template-live-preview");
-      preview.className = `template-paper ${settings.layout}`;
-      preview.style.setProperty("--paper-primary", settings.primary_color);
-      preview.style.setProperty("--paper-accent", settings.accent_color);
-      preview.style.setProperty("--paper-font", settings.font_family);
       document.querySelector("#template-preview-layout").textContent = `A4 · ${settings.layout}`;
-      preview.innerHTML = `<div class="paper-header">${logoURL ? `<img class="paper-logo" src="${esc(logoURL)}" alt="Company logo">` : '<span class="paper-logo-placeholder">LOGO</span>'}<div class="paper-brand"><h3>${esc(values.company_name || "Your company")}</h3><span>${esc(settings.company_address || "Company address")}</span><span>${esc(settings.company_email || "email@company.com")}${settings.company_phone ? ` · ${esc(settings.company_phone)}` : ""}</span></div></div><div class="paper-title"><div><h2>${esc(settings.header_title || "Quotation")}</h2><p>${esc(settings.header_text || "Prepared for your consideration")}</p></div><span>QUOTE-0001<br>Issued today</span></div><div class="paper-customer"><small>PREPARED FOR</small><strong>Customer name</strong><span>customer@example.com</span></div><div class="paper-table"><div class="paper-table-head"><span>Description</span><span>Qty</span><span>Unit price</span><span>Total</span></div><div><span>Professional services</span><span>2</span><span>125.00</span><span>250.00</span></div><div><span>Setup and delivery</span><span>1</span><span>80.00</span><span>80.00</span></div></div><div class="paper-totals"><span>Subtotal</span><strong>330.00</strong><span>Tax</span><strong>0.00</strong><b>Grand total</b><b>330.00</b></div>${settings.payment_details ? `<div class="paper-section"><b>Payment details</b><span>${esc(settings.payment_details)}</span></div>` : ""}${settings.terms ? `<div class="paper-section"><b>Terms and conditions</b><span>${esc(settings.terms)}</span></div>` : ""}${settings.signature_label ? `<div class="paper-signature">${esc(settings.signature_label)}<i></i></div>` : ""}<div class="paper-footer">${esc(settings.footer_text || "Thank you for your business.")}</div>`;
+      renderQuotationPaper(document.querySelector("#template-live-preview"), {
+        companyName: values.company_name, settings, logoURL, number: "QUOTE-0001", issued: "Issued today",
+        customer: { name: "Customer name", email: "customer@example.com" },
+        items: [
+          { description: "Professional services", quantity: "2", unitPrice: "125.00", total: "250.00" },
+          { description: "Setup and delivery", quantity: "1", unitPrice: "80.00", total: "80.00" }
+        ],
+        subtotal: "330.00", taxLabel: "Tax", taxAmount: "0.00", grandTotal: "330.00", sample: true
+      });
     }
 
     for (const selector of ["#template-company", "#template-name", "#template-email", "#template-phone", "#template-address", "#template-title", "#template-header", "#template-footer", "#template-payment", "#template-terms", "#template-signature", "#template-primary", "#template-accent", "#template-font", "#template-layout"]) {
@@ -633,7 +655,7 @@ const api = "/api/v1";
         } else if (currentRole() === "sales_executive") {
           actions.innerHTML = `<div class="table-actions"><button class="text-button" data-preview>View</button><button class="text-button" data-edit>Edit</button></div>`;
         } else {
-          actions.innerHTML = `<div class="table-actions"><button class="text-button" data-preview>Review</button>${["draft", "sent"].includes(quote.status) ? '<button class="text-button approve" data-approve>Approve</button><button class="text-button delete" data-reject>Reject</button>' : ""}</div>`;
+          actions.innerHTML = `<div class="table-actions"><button class="text-button" data-preview>Review</button><button class="text-button" data-edit>Edit</button>${["draft", "sent"].includes(quote.status) ? '<button class="text-button approve" data-approve>Approve</button><button class="text-button delete" data-reject>Reject</button>' : ""}</div>`;
         }
         actions.querySelector("[data-preview]").addEventListener("click", () => openPreview(quote.id));
         actions.querySelector("[data-edit]")?.addEventListener("click", () => editQuotation(quote.id));
@@ -651,11 +673,28 @@ const api = "/api/v1";
     }
 
     document.querySelector("#add-quotation").addEventListener("click", () => openQuotation());
-    function openQuotation(quotation = null) {
-      if (!canManageCustomers()) return;
-      if (!state.customers.length) {
-        navigate("customers");
-        showNotice("Add a customer before creating a quotation.", true);
+    async function openQuotation(quotation = null) {
+      let customers = [];
+      try {
+        await loadTemplates();
+        let page = 1;
+        let result;
+        do {
+          result = await request(`/customers?page=${page}&page_size=100`);
+          customers = customers.concat(result.data);
+          page++;
+        } while (customers.length < result.meta.total && result.data.length > 0);
+      } catch (error) {
+        showNotice(error.message, true);
+        return;
+      }
+      if (!customers.length) {
+        if (canManageCustomers()) navigate("customers");
+        showNotice(canManageCustomers() ? "Add a customer before creating a quotation." : "Ask an administrator or Sales Executive to add a customer first.", true);
+        return;
+      }
+      if (document.querySelector("#quote-template").options.length <= 1) {
+        showNotice(currentRole() === "admin" ? "Assign an active quotation template to a company first." : "No active quotation templates are assigned to your company. Contact an administrator.", true);
         return;
       }
       activeDialogQuotation = quotation;
@@ -665,12 +704,10 @@ const api = "/api/v1";
       form.querySelector('[type="submit"]').textContent = quotation ? "Save changes" : "Create quotation";
       const select = document.querySelector("#quote-customer");
       select.replaceChildren(new Option("Choose a customer", ""));
-      for (const customer of state.customers) select.add(new Option(customer.name, customer.id));
+      for (const customer of customers) select.add(new Option(customer.name, customer.id));
       if (quotation) {
         select.value = quotation.customer_id;
-        if (quotation.template_id && state.templates.some((template) => template.id === quotation.template_id && template.is_active)) {
-          document.querySelector("#quote-template").value = quotation.template_id;
-        }
+        document.querySelector("#quote-template").value = quotation.template_id || "";
         document.querySelector("#quote-tax").value = quotation.tax_rate;
         document.querySelector("#quote-notes").value = quotation.notes || "";
         document.querySelector("#quote-valid").value = quotation.valid_until ? quotation.valid_until.slice(0, 10) : "";
@@ -686,7 +723,7 @@ const api = "/api/v1";
     async function editQuotation(id) {
       try {
         const result = await request(`/quotations/${id}`);
-        openQuotation(result.data);
+        await openQuotation(result.data);
       } catch (error) { showNotice(error.message, true); }
     }
 
@@ -787,19 +824,21 @@ const api = "/api/v1";
           if (!logoResponse.ok) throw new Error("Unable to load the quotation template logo");
           state.quotationPreviewLogoURL = URL.createObjectURL(await logoResponse.blob());
         }
-        const items = quote.items.map((item) => `<tr><td>${esc(item.description)}</td><td style="text-align:right">${money.format(item.quantity)}</td><td style="text-align:right">${money.format(item.unit_price)}</td><td style="text-align:right">${money.format(item.line_total)}</td></tr>`).join("");
-        document.querySelector("#preview-content").innerHTML = `<article class="preview">
-          ${state.quotationPreviewLogoURL ? `<img class="quotation-preview-logo" src="${esc(state.quotationPreviewLogoURL)}" alt="Company logo">` : ""}
-          <div class="preview-brand" style="--preview-primary:${esc(templateSettings.primary_color || "#3c5fc9")};--preview-accent:${esc(templateSettings.accent_color || "#d6a94b")};font-family:${esc(templateSettings.font_family || "Arial")}"><div><h2>${esc(templateSettings.header_title || "QUOTATION")}</h2><p>${esc(snapshot.company_name || "Prepared for your consideration")}</p>${templateSettings.company_address ? `<p>${esc(templateSettings.company_address)}</p>` : ""}${templateSettings.company_email || templateSettings.company_phone ? `<p>${esc([templateSettings.company_email, templateSettings.company_phone].filter(Boolean).join(" · "))}</p>` : ""}${templateSettings.header_text ? `<p>${esc(templateSettings.header_text)}</p>` : ""}</div><div class="preview-number"><strong>${esc(quote.number)}</strong><br><br>Issued ${date(quote.created_at)}<br>Valid until ${date(quote.valid_until)}</div></div>
-          <div class="preview-customer"><small>Prepared for</small><strong>${esc(quote.customer?.name || "")}</strong><p>${esc(quote.customer?.email || "")}${quote.customer?.phone ? ` · ${esc(quote.customer.phone)}` : ""}${quote.customer?.address ? `\n${esc(quote.customer.address)}` : ""}</p></div>
-          <div class="table-wrap preview-table"><table><thead><tr><th>Description</th><th style="text-align:right">Qty</th><th style="text-align:right">Unit price</th><th style="text-align:right">Total</th></tr></thead><tbody>${items}</tbody></table></div>
-          <div class="totals preview-totals"><div class="total-row"><span>Subtotal</span><span>${money.format(quote.subtotal)}</span></div><div class="total-row"><span>Tax (${money.format(quote.tax_rate)}%)</span><span>${money.format(quote.tax_amount)}</span></div><div class="total-row final"><span>Grand total</span><span>${money.format(quote.grand_total)}</span></div></div>
-          ${quote.notes ? `<div class="preview-notes"><strong>Notes</strong><br><br>${esc(quote.notes)}</div>` : ""}
-          ${templateSettings.payment_details ? `<div class="preview-notes"><strong>Payment details</strong><br><br>${esc(templateSettings.payment_details)}</div>` : ""}
-          ${templateSettings.terms ? `<div class="preview-notes"><strong>Terms and conditions</strong><br><br>${esc(templateSettings.terms)}</div>` : ""}
-          ${templateSettings.signature_label ? `<div class="preview-signature">${esc(templateSettings.signature_label)}</div>` : ""}
-          ${templateSettings.footer_text ? `<div class="quotation-preview-footer">${esc(templateSettings.footer_text)}</div>` : ""}
-        </article>`;
+        const preview = document.createElement("article");
+        renderQuotationPaper(preview, {
+          companyName: snapshot.company_name, settings: templateSettings, logoURL: state.quotationPreviewLogoURL,
+          number: quote.number, issued: `Issued ${date(quote.created_at)}`,
+          validUntil: quote.valid_until ? date(quote.valid_until) : "",
+          customer: quote.customer || {},
+          items: quote.items.map((item) => ({
+            description: item.description, quantity: money.format(item.quantity),
+            unitPrice: money.format(item.unit_price), total: money.format(item.line_total)
+          })),
+          subtotal: money.format(quote.subtotal), taxLabel: `Tax (${money.format(quote.tax_rate)}%)`,
+          taxAmount: money.format(quote.tax_amount), grandTotal: money.format(quote.grand_total), notes: quote.notes
+        });
+        preview.classList.add("quotation-paper");
+        document.querySelector("#preview-content").replaceChildren(preview);
         const approvalActions = document.querySelector("#preview-approval-actions");
         approvalActions.replaceChildren();
         approvalActions.hidden = currentRole() !== "manager" || !["draft", "sent"].includes(quote.status);

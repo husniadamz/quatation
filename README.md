@@ -20,9 +20,11 @@ To develop with Air live reload, run `air` from the repository root.
 - Dashboard quotation counts (total, pending, approved, rejected) and recent activity.
 - Customer create, search, edit, view, pagination, and delete.
 - Quotation create, search, status filtering, edit, item management, calculated totals, preview, print, PDF download, and delete.
-- Role-based access for administrators, Sales Executives, and Managers. Sales Executives manage customers and create/edit quotations. Managers review pending quotations and approve or reject them. Administrators manage all records and team access.
+- Role-based access for administrators, Sales Executives, and Managers. Sales Executives manage customers and create/edit quotations. Managers can select customers, create/edit quotations, and approve or reject pending quotations. Administrators manage all records and team access.
 - Responsive sidebar, navigation, forms, lists, and quotation preview.
 - Browser assets are maintained separately in `web/index.html`, `web/styles.css`, and `web/app.js`; role permissions are centralized in `middleware/permissions.go`.
+- Administrators assign quotation templates to companies. Sales Executives and Managers must select an active template assigned to their own company when creating or editing a quotation; administrators can select templates assigned to any company. Assign the starter template to a company before using it.
+- Quotations keep a snapshot of the selected template, including its logo. Editing a template does not change existing quotations; edit and save a quotation with the template selected to update its snapshot.
 
 ## Roles
 
@@ -30,7 +32,7 @@ To develop with Air live reload, run `air` from the repository root.
 | --- | --- | --- | --- | --- |
 | Administrator | Full access | Full access | Full access | Create and remove |
 | Sales Executive | Create, view, edit, delete | Create, view, edit | None | None |
-| Manager | No access | Review and view | Approve or reject pending quotations | None |
+| Manager | Read only | Create, view, edit, review | Approve or reject pending quotations | None |
 
 Administrators assign Sales Executive or Manager roles from **Team members**. Existing `user` accounts are treated as Sales Executives for compatibility.
 

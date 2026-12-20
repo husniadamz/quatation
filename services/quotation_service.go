@@ -26,6 +26,7 @@ type QuotationItemInput struct {
 type QuotationInput struct {
 	CustomerID uint
 	TemplateID *uint
+	Requester  *models.User
 	TaxRate    float64
 	Notes      string
 	ValidUntil *time.Time
@@ -68,7 +69,7 @@ func (s *quotationService) Create(ctx context.Context, input QuotationInput) (*m
 		return nil, err
 	}
 
-	templateID, snapshot, err := s.templateSnapshot(ctx, input.TemplateID)
+	templateID, snapshot, err := s.templateSnapshot(ctx, input.TemplateID, input.Requester)
 	if err != nil {
 		return nil, err
 	}
@@ -119,8 +120,8 @@ func (s *quotationService) Update(ctx context.Context, id uint, input QuotationI
 		return nil, err
 	}
 	quotation.CustomerID = input.CustomerID
-	if input.TemplateID != nil {
-		templateID, snapshot, err := s.templateSnapshot(ctx, input.TemplateID)
+	if input.TemplateID != nil || input.Requester == nil || input.Requester.Role != models.RoleAdmin {
+		templateID, snapshot, err := s.templateSnapshot(ctx, input.TemplateID, input.Requester)
 		if err != nil {
 			return nil, err
 		}
@@ -141,9 +142,15 @@ func (s *quotationService) Update(ctx context.Context, id uint, input QuotationI
 	return s.Get(ctx, id)
 }
 
-func (s *quotationService) templateSnapshot(ctx context.Context, id *uint) (*uint, string, error) {
+func (s *quotationService) templateSnapshot(ctx context.Context, id *uint, user *models.User) (*uint, string, error) {
+	if user == nil {
+		return nil, "", ErrForbidden
+	}
 	if id == nil {
-		return nil, "", nil
+		if user.Role == models.RoleAdmin {
+			return nil, "", nil
+		}
+		return nil, "", ErrInvalidInput
 	}
 	if s.templateRepo == nil {
 		return nil, "", ErrInvalidInput
@@ -157,6 +164,10 @@ func (s *quotationService) templateSnapshot(ctx context.Context, id *uint) (*uin
 			return nil, "", ErrInvalidInput
 		}
 		return nil, "", err
+	}
+	if template.CompanyID == 0 ||
+		(user.Role != models.RoleAdmin && (user.CompanyID == nil || *user.CompanyID != template.CompanyID)) {
+		return nil, "", ErrForbidden
 	}
 	snapshot := models.QuotationTemplateSnapshot{
 		ID: template.ID, CompanyName: template.CompanyName, Name: template.Name,

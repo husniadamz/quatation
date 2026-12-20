@@ -54,7 +54,7 @@ func (h *QuotationTemplateController) List(c *gin.Context) {
 	var companyID uint
 	if currentRole(c) != models.RoleAdmin {
 		user, ok := currentUser(c)
-		if !ok || user.CompanyID == nil {
+		if !ok || user.CompanyID == nil || *user.CompanyID == 0 {
 			writeError(c, http.StatusForbidden, "your account is not assigned to a company")
 			return
 		}
@@ -276,7 +276,7 @@ func (h *QuotationTemplateController) templateBelongsToUser(c *gin.Context, temp
 		return true
 	}
 	user, ok := currentUser(c)
-	return ok && user.CompanyID != nil && template.CompanyID == *user.CompanyID
+	return ok && user.CompanyID != nil && *user.CompanyID != 0 && template.CompanyID == *user.CompanyID
 }
 
 func currentRole(c *gin.Context) string {

@@ -55,8 +55,12 @@ func CanAccess(role, resource, action string) bool {
 		return true
 	case role == models.RoleManager && resource == ResourceDashboard && action == ActionRead:
 		return true
+	case role == models.RoleManager && resource == ResourceCustomers && action == ActionRead:
+		return true
 	case role == models.RoleManager && resource == ResourceQuotations &&
-		(action == ActionRead || action == ActionApprove):
+		(action == ActionRead || action == ActionWrite || action == ActionApprove):
+		return true
+	case role == models.RoleManager && resource == ResourceTemplates && action == ActionRead:
 		return true
 	default:
 		return false

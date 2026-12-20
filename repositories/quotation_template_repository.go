@@ -2,7 +2,9 @@ package repositories
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 
 	"quotation/models"
 
@@ -60,7 +62,7 @@ func (r *quotationTemplateRepository) Create(ctx context.Context, template *mode
 	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if template.IsDefault {
 			if err := tx.Model(&models.QuotationTemplate{}).
-				Where("company_name = ?", template.CompanyName).
+				Where("company_id = ?", template.CompanyID).
 				Update("is_default", false).Error; err != nil {
 				return err
 			}
@@ -102,18 +104,23 @@ func (r *quotationTemplateRepository) List(ctx context.Context, companyID uint, 
 }
 
 func (r *quotationTemplateRepository) Update(ctx context.Context, template *models.QuotationTemplate) error {
+	settings, err := json.Marshal(template.Settings)
+	if err != nil {
+		return fmt.Errorf("encode quotation template settings: %w", err)
+	}
 	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if template.IsDefault {
 			if err := tx.Model(&models.QuotationTemplate{}).
-				Where("company_name = ? AND id <> ?", template.CompanyName, template.ID).
+				Where("company_id = ? AND id <> ?", template.CompanyID, template.ID).
 				Update("is_default", false).Error; err != nil {
 				return err
 			}
 		}
 		result := tx.Model(&models.QuotationTemplate{}).Where("id = ?", template.ID).Updates(map[string]interface{}{
+			"company_id":   template.CompanyID,
 			"company_name": template.CompanyName,
 			"name":         template.Name,
-			"settings":     template.Settings,
+			"settings":     string(settings),
 			"is_active":    template.IsActive,
 			"is_default":   template.IsDefault,
 		})
@@ -151,7 +158,7 @@ func (r *quotationTemplateRepository) SetDefault(ctx context.Context, id uint) e
 			return ErrTemplateInactive
 		}
 		if err := tx.Model(&models.QuotationTemplate{}).
-			Where("company_name = ?", template.CompanyName).
+			Where("company_id = ?", template.CompanyID).
 			Update("is_default", false).Error; err != nil {
 			return err
 		}
